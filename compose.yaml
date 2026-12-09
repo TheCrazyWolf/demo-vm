@@ -1,4 +1,4 @@
-name: exam-docker-stack
+name: demo-vm
 
 services:
   postgres:

@@ -1,0 +1,174 @@
+name: exam-docker-stack
+
+services:
+  postgres:
+    image: postgres:${POSTGRES_VERSION}
+    container_name: demo-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${de_admin_login}
+      POSTGRES_PASSWORD: ${de_admin_pass}
+      POSTGRES_DB: ${POSTGRES_DB}
+      LANG: C.UTF-8
+      POSTGRES_INITDB_ARGS: --encoding=UTF8
+      POSTGRES_HOST_AUTH_METHOD: ${POSTGRES_HOST_AUTH_METHOD}
+    ports:
+      - "${POSTGRES_PORT}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init-databases.sql:/docker-entrypoint-initdb.d/10-init-databases.sql:ro
+      - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    command: ["postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
+    networks:
+      - demo-bridge
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${de_admin_login} -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:${MSSQL_VERSION}
+    container_name: demo-mssql
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Express
+      MSSQL_SA_PASSWORD: ${de_admin_pass}
+      MSSQL_COLLATION: Cyrillic_General_100_CI_AS_SC_UTF8
+      MSSQL_TCP_PORT: 1433
+    ports:
+      - "${MSSQL_PORT}:1433"
+    volumes:
+      - mssql_data:/var/opt/mssql
+    networks:
+      - demo-bridge
+
+  mysql:
+    image: mysql:${MYSQL_VERSION}
+    container_name: demo-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${de_admin_pass}
+      MYSQL_ROOT_HOST: "%"
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--bind-address=0.0.0.0"]
+    ports:
+      - "${MYSQL_PORT}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - demo-bridge
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  adguard:
+    image: adguard/adguardhome:${ADGUARD_VERSION}
+    container_name: demo-adguard
+    restart: unless-stopped
+    ports:
+      - "${ADGUARD_WEB_PORT}:80/tcp"
+      - "${ADGUARD_DNS_PORT}:53/tcp"
+      - "${ADGUARD_DNS_PORT}:53/udp"
+    volumes:
+      - adguard_work:/opt/adguardhome/work
+      - adguard_conf:/opt/adguardhome/conf
+    networks:
+      - demo-bridge
+
+  adguard-init:
+    image: python:3.13-alpine
+    container_name: demo-adguard-init
+    restart: "no"
+    depends_on:
+      - adguard
+    environment:
+      DE_ADMIN_LOGIN: ${de_admin_login}
+      DE_ADMIN_PASS: ${de_admin_pass}
+      ADGUARD_INTERNAL_WEB_PORT: 80
+      ADGUARD_INTERNAL_DNS_PORT: 53
+      ADGUARD_SETUP_PORT: 3000
+    volumes:
+      - ./adguard:/scripts:ro
+    command: ["python", "/scripts/configure.py"]
+    networks:
+      - demo-bridge
+
+  gitea:
+    image: gitea/gitea:${GITEA_VERSION}
+    container_name: demo-gitea
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      USER_UID: 1000
+      USER_GID: 1000
+      GITEA__database__DB_TYPE: postgres
+      GITEA__database__HOST: postgres:5432
+      GITEA__database__NAME: ${GITEA_DB}
+      GITEA__database__USER: ${de_admin_login}
+      GITEA__database__PASSWD: ${de_admin_pass}
+      GITEA__server__DOMAIN: localhost
+      GITEA__server__ROOT_URL: http://localhost:${GITEA_WEB_PORT}/
+      GITEA__server__HTTP_PORT: 3000
+      GITEA__server__SSH_PORT: ${GITEA_SSH_PORT}
+      GITEA__service__DISABLE_REGISTRATION: "true"
+      GITEA__service__REQUIRE_SIGNIN_VIEW: "true"
+      GITEA__service__DEFAULT_ALLOW_CREATE_ORGANIZATION: "false"
+      GITEA__repository__DISABLE_DOWNLOAD_SOURCE_ARCHIVES: "true"
+      GITEA__repository__FORCE_PRIVATE: "true"
+      GITEA__repository__DEFAULT_PRIVATE: private
+      GITEA__repository__DISABLE_FORKS: "true"
+      GITEA__repository__DISABLE_GIT_HOOKS: "true"
+      GITEA__repository__DISABLE_MIGRATIONS: "true"
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA_ADMIN_USERNAME: ${de_admin_login}
+      GITEA_ADMIN_PASSWORD: ${de_admin_pass}
+      GITEA_ADMIN_EMAIL: de-admin@localhost.local
+    ports:
+      - "${GITEA_WEB_PORT}:3000"
+      - "${GITEA_SSH_PORT}:22"
+    volumes:
+      - gitea_data:/data
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+    networks:
+      - demo-bridge
+
+  gitea-init:
+    image: gitea/gitea:${GITEA_VERSION}
+    container_name: demo-gitea-init
+    restart: on-failure
+    depends_on:
+      - gitea
+    environment:
+      GITEA_ADMIN_USERNAME: ${de_admin_login}
+      GITEA_ADMIN_PASSWORD: ${de_admin_pass}
+      GITEA_ADMIN_EMAIL: de-admin@localhost.local
+    volumes:
+      - gitea_data:/data
+      - ./gitea/init-admin.sh:/usr/local/bin/init-admin.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/init-admin.sh"]
+    networks:
+      - demo-bridge
+
+volumes:
+  postgres_data:
+  mssql_data:
+    name: demo-mssql-data
+  mysql_data:
+  adguard_work:
+  adguard_conf:
+  gitea_data:
+
+networks:
+  demo-bridge:
+    name: demo-bridge
+    driver: bridge
+
+
+
+
